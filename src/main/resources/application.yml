@@ -154,6 +154,7 @@ public.repository:
     publication.interval.minutes: 1
     rrdp.interval.minutes: 1
     rsync.interval.minutes: 15
+    rsync.enable: false
 
 publication:
     client:
@@ -187,4 +188,8 @@ renew.identity:
     update.interval.hours: 24
 
 krill.publisher.periodic.sync.enabled: false
+
+# Do not accept TA response that has objects expiring earlier than N (by default, 60) days
+minimal.ta.response.validity.days: 60
+
 

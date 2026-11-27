@@ -73,6 +73,9 @@ public class BackgroundServices {
     @Value("${public.repository.publication.interval.minutes}")
     private int publicRepositoryPublicationIntervalMinutes;
 
+    @Value("${public.repository.rsync.enable}")
+    private boolean rsyncWritingEnabled;
+
     @Value("${public.repository.rsync.interval.minutes}")
     private int publicRepositoryRsyncIntervalMinutes;
 
@@ -121,9 +124,11 @@ public class BackgroundServices {
                 futureDate(6, MINUTE),
                 repeat().withIntervalInMinutes(publicRepositoryPublicationIntervalMinutes));
 
-        schedule(PUBLIC_REPOSITORY_RSYNC_SERVICE,
-                futureDate(7, MINUTE),
-                repeat().withIntervalInMinutes(publicRepositoryRsyncIntervalMinutes));
+        if (rsyncWritingEnabled) {
+            schedule(PUBLIC_REPOSITORY_RSYNC_SERVICE,
+                    futureDate(7, MINUTE),
+                    repeat().withIntervalInMinutes(publicRepositoryRsyncIntervalMinutes));
+        }
 
         schedule(PUBLIC_REPOSITORY_RRDP_SERVICE,
                 futureDate(7, MINUTE),

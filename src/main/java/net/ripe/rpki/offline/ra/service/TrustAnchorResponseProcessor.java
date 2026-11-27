@@ -1,10 +1,20 @@
 package net.ripe.rpki.offline.ra.service;
 
+import jakarta.inject.Inject;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import lombok.extern.slf4j.Slf4j;
 import net.ripe.rpki.commons.crypto.CertificateRepositoryObject;
+import net.ripe.rpki.commons.crypto.ValidityPeriod;
+import net.ripe.rpki.commons.crypto.cms.RpkiSignedObject;
+import net.ripe.rpki.commons.crypto.crl.X509Crl;
 import net.ripe.rpki.commons.crypto.util.EncodedPublicKey;
 import net.ripe.rpki.commons.crypto.util.SignedObjectUtil;
+import net.ripe.rpki.commons.crypto.x509cert.X509ResourceCertificate;
+import net.ripe.rpki.commons.ta.domain.request.SigningRequest;
+import net.ripe.rpki.commons.ta.domain.request.TaRequest;
 import net.ripe.rpki.commons.ta.domain.request.TrustAnchorRequest;
+import net.ripe.rpki.commons.ta.domain.response.*;
 import net.ripe.rpki.domain.*;
 import net.ripe.rpki.domain.archive.KeyPairDeletionService;
 import net.ripe.rpki.domain.interca.CertificateIssuanceResponse;
@@ -13,21 +23,12 @@ import net.ripe.rpki.domain.rta.UpStreamCARequestEntity;
 import net.ripe.rpki.server.api.configuration.RepositoryConfiguration;
 import net.ripe.rpki.server.api.ports.ResourceCache;
 import net.ripe.rpki.server.api.services.command.OfflineResponseProcessorException;
-import net.ripe.rpki.commons.ta.domain.request.SigningRequest;
-import net.ripe.rpki.commons.ta.domain.request.TaRequest;
-import net.ripe.rpki.commons.ta.domain.response.ErrorResponse;
-import net.ripe.rpki.commons.ta.domain.response.RevocationResponse;
-import net.ripe.rpki.commons.ta.domain.response.SigningResponse;
-import net.ripe.rpki.commons.ta.domain.response.TaResponse;
-import net.ripe.rpki.commons.ta.domain.response.TrustAnchorResponse;
 import org.joda.time.DateTime;
+import org.joda.time.Duration;
 import org.joda.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import jakarta.inject.Inject;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import javax.security.auth.x500.X500Principal;
 import java.net.URI;
 import java.util.*;
@@ -52,18 +53,21 @@ public class TrustAnchorResponseProcessor {
     private final TrustAnchorPublishedObjectRepository trustAnchorPublishedObjectRepository;
     private final KeyPairDeletionService keyPairDeletionService;
     private final ResourceCache resourceCache;
+    private final int minimalTaResponseValidityDays;
 
     @Inject
     public TrustAnchorResponseProcessor(@Value("${" + RepositoryConfiguration.ALL_RESOURCES_CA_NAME + "}") X500Principal allResourcesCaName,
                                         CertificateAuthorityRepository certificateAuthorityRepository,
                                         TrustAnchorPublishedObjectRepository trustAnchorPublishedObjectRepository,
                                         KeyPairDeletionService keyPairDeletionService,
-                                        ResourceCache resourceCache) {
+                                        ResourceCache resourceCache,
+                                        @Value("${minimal.ta.response.validity.days}")  int minimalTaResponseValidityDays) {
         this.allResourcesCaName = allResourcesCaName;
         this.certificateAuthorityRepository = certificateAuthorityRepository;
         this.trustAnchorPublishedObjectRepository = trustAnchorPublishedObjectRepository;
         this.keyPairDeletionService = keyPairDeletionService;
         this.resourceCache = resourceCache;
+        this.minimalTaResponseValidityDays = minimalTaResponseValidityDays;
     }
 
     public void process(TrustAnchorResponse response) {
@@ -150,10 +154,10 @@ public class TrustAnchorResponseProcessor {
     private void processTrustAnchorRevocationResponse(AllResourcesCertificateAuthority allResourcesCa, RevocationResponse revocationResponse) {
         String encodedSKI = revocationResponse.getEncodedPublicKey();
         final KeyPairEntity kp = allResourcesCa.findKeyPairByEncodedPublicKey(encodedSKI)
-            .orElseThrow(() -> new CertificateAuthorityException("Unknown encoded key: " + encodedSKI));
+                .orElseThrow(() -> new CertificateAuthorityException("Unknown encoded key: " + encodedSKI));
         allResourcesCa.processCertificateRevocationResponse(
-            new CertificateRevocationResponse(kp.getPublicKey()),
-            keyPairDeletionService
+                new CertificateRevocationResponse(kp.getPublicKey()),
+                keyPairDeletionService
         );
     }
 
@@ -172,9 +176,9 @@ public class TrustAnchorResponseProcessor {
 
     private TaRequest findCorrespondingTaRequest(ErrorResponse errorResponse, AllResourcesCertificateAuthority allResourcesCa) {
         return allResourcesCa.getUpStreamCARequestEntity().getUpStreamCARequest().getTaRequests().stream()
-            .filter(existing -> existing.getRequestId().equals(errorResponse.getRequestId()))
-            .findFirst()
-            .orElse(null);
+                .filter(existing -> existing.getRequestId().equals(errorResponse.getRequestId()))
+                .findFirst()
+                .orElse(null);
     }
 
 
@@ -194,6 +198,33 @@ public class TrustAnchorResponseProcessor {
         validatePendingRequestExists(upStreamCaRequestEntity);
         validateResponseContainsTrustAnchorResponse(response);
         validateResponseIsForTheCorrectRequest(response, upStreamCaRequestEntity);
+        validateObjectValidityPeriods(response);
+    }
+
+    private void validateObjectValidityPeriods(TrustAnchorResponse response) {
+        response.getPublishedObjects().forEach((uri, object) -> {
+            var validityPeriod = switch (object) {
+                case RpkiSignedObject rso -> rso.getValidityPeriod();
+                case X509ResourceCertificate certificate -> certificate.getValidityPeriod();
+                case X509Crl crl -> new ValidityPeriod(crl.getThisUpdateTime(), crl.getNextUpdateTime());
+                default ->
+                        throw new OfflineResponseProcessorException("Object " + uri + " has unexpected type " + object.getClass());
+            };
+            checkValid(uri, validityPeriod);
+        });
+    }
+
+    private void checkValid(URI uri, ValidityPeriod validityPeriod) {
+        var now = Instant.now();
+        // Everything we get from the TA must be valid at least in some near future
+        var duration = Duration.standardDays(minimalTaResponseValidityDays);
+        var nearFuture = now.plus(duration);
+        if (!validityPeriod.isValidAt(now)) {
+            throw new OfflineResponseProcessorException("Object " + uri + " is invalid (validity period is " + validityPeriod + ")");
+        }
+        if (!validityPeriod.isValidAt(nearFuture)) {
+            throw new OfflineResponseProcessorException("Object " + uri + " is going to become invalid in less than " + duration + " (validity period is " + validityPeriod + ")");
+        }
     }
 
     private void validateResponseContainsTrustAnchorResponse(TrustAnchorResponse response) {
@@ -215,8 +246,8 @@ public class TrustAnchorResponseProcessor {
 
         if (creationTimeMillis != correspondingRequestCreationTimeStamp) {
             throw new OfflineResponseProcessorException("Response seems related to request dated: "
-                + new DateTime(correspondingRequestCreationTimeStamp) + ", but current pending request is dated: "
-                + new DateTime(creationTimeMillis));
+                    + new DateTime(correspondingRequestCreationTimeStamp) + ", but current pending request is dated: "
+                    + new DateTime(creationTimeMillis));
         }
 
         Set<UUID> requestIdsInRequests = upStreamCARequest.getTaRequests().stream()
@@ -230,8 +261,8 @@ public class TrustAnchorResponseProcessor {
         if (!requestIdsInRequests.equals(requestIdsInResponse)) {
             throw new OfflineResponseProcessorException(
                     "Response is generated for the request with the set of IDs: "
-                    + requestIdsInResponse + ", but current pending request has IDs: "
-                    + requestIdsInRequests);
+                            + requestIdsInResponse + ", but current pending request has IDs: "
+                            + requestIdsInRequests);
         }
     }
 

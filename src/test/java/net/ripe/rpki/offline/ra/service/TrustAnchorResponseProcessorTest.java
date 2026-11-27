@@ -4,6 +4,8 @@ import net.ripe.ipresource.IpResourceSet;
 import net.ripe.rpki.commons.FixedDateRule;
 import net.ripe.rpki.commons.crypto.CertificateRepositoryObject;
 import net.ripe.rpki.commons.crypto.UnknownCertificateRepositoryObject;
+import net.ripe.rpki.commons.crypto.ValidityPeriod;
+import net.ripe.rpki.commons.crypto.crl.X509Crl;
 import net.ripe.rpki.commons.crypto.x509cert.X509CertificateInformationAccessDescriptor;
 import net.ripe.rpki.commons.crypto.x509cert.X509ResourceCertificate;
 import net.ripe.rpki.commons.ta.domain.request.*;
@@ -17,6 +19,8 @@ import net.ripe.rpki.domain.interca.CertificateIssuanceResponse;
 import net.ripe.rpki.domain.rta.UpStreamCARequestEntity;
 import net.ripe.rpki.server.api.ports.ResourceCache;
 import net.ripe.rpki.server.api.services.command.OfflineResponseProcessorException;
+import org.joda.time.DateTime;
+import org.joda.time.DateTimeZone;
 import org.joda.time.Instant;
 import org.junit.Before;
 import org.junit.Rule;
@@ -30,7 +34,9 @@ import java.net.URI;
 import java.util.*;
 
 import static net.ripe.ipresource.ImmutableResourceSet.ALL_PRIVATE_USE_RESOURCES;
-import static net.ripe.rpki.commons.crypto.x509cert.X509ResourceCertificateTest.createSelfSignedCaResourceCertificate;
+import static net.ripe.rpki.commons.crypto.crl.X509CrlTest.getCrlBuilder;
+import static net.ripe.rpki.commons.crypto.util.KeyPairFactoryTest.TEST_KEY_PAIR;
+import static net.ripe.rpki.commons.crypto.x509cert.X509ResourceCertificateTest.createSelfSignedCaCertificateBuilder;
 import static net.ripe.rpki.domain.TestObjects.ACA_ID;
 import static net.ripe.rpki.domain.TestObjects.ALL_RESOURCES_CA_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,11 +49,15 @@ import static org.mockito.Mockito.when;
 @RunWith(org.mockito.junit.MockitoJUnitRunner.class)
 public class TrustAnchorResponseProcessorTest {
 
+    // The pending request is dated to 1 millisecond after epoch start, matching the response serial used in the tests
+    private static final DateTime FIXED_NOW = new DateTime(1, DateTimeZone.UTC);
+
     @Rule
-    public FixedDateRule fixedDateRule = new FixedDateRule(1);
+    public FixedDateRule fixedDateRule = new FixedDateRule(FIXED_NOW);
 
     private static final X500Principal CA_NAME = new X500Principal("CN=test");
-    private static final X509ResourceCertificate NEW_CERTIFICATE = createSelfSignedCaResourceCertificate(new IpResourceSet(ALL_PRIVATE_USE_RESOURCES));
+    private static final ValidityPeriod VALID_NOW = new ValidityPeriod(FIXED_NOW.minusDays(1), FIXED_NOW.plusYears(1));
+    private static final X509ResourceCertificate NEW_CERTIFICATE = createCertificate(VALID_NOW);
     private static final String NEW_CERTIFICATE_FILE_NAME = "cert.cer";
     private static final URI NEW_CERTIFICATE_PUBLICATION_BASE_URI = URI.create("rsync://nowhere/");
     private static final URI NEW_CERTIFICATE_PUBLICATION_URI = NEW_CERTIFICATE_PUBLICATION_BASE_URI.resolve(NEW_CERTIFICATE_FILE_NAME);
@@ -77,7 +87,7 @@ public class TrustAnchorResponseProcessorTest {
     @Before
     public void setUp() {
         subject = new TrustAnchorResponseProcessor(CA_NAME, certificateAuthorityRepository,
-                trustAnchorPublishedObjectRepository, keyPairDeletionService, resourceCache);
+                trustAnchorPublishedObjectRepository, keyPairDeletionService, resourceCache, 10);
         subject.setEntityManager(entityManager);
         allResourcesCA = new AllResourcesCertificateAuthority(ACA_ID, ALL_RESOURCES_CA_NAME, UUID.randomUUID());
     }
@@ -225,6 +235,52 @@ public class TrustAnchorResponseProcessorTest {
         subject.process(taResponse);
 
         assertThat(allResourcesCA.getUpStreamCARequestEntity()).isNull();
+    }
+
+    @Test
+    public void shouldRejectResponseWithPublishedObjectsOutsideOfTheirValidityPeriod() {
+        var expired = new ValidityPeriod(FIXED_NOW.minusDays(2), FIXED_NOW.minusDays(1));
+        var notYetValid = new ValidityPeriod(FIXED_NOW.plusDays(1), FIXED_NOW.plusDays(2));
+        var crlUri = NEW_CERTIFICATE_PUBLICATION_BASE_URI.resolve("ta.crl");
+
+        Map<String, Map<URI, CertificateRepositoryObject>> invalidObjects = Map.of(
+                "expired certificate", Map.of(NEW_CERTIFICATE_PUBLICATION_URI, createCertificate(expired)),
+                "not yet valid certificate", Map.of(NEW_CERTIFICATE_PUBLICATION_URI, createCertificate(notYetValid)),
+                "expired CRL", Map.of(NEW_CERTIFICATE_PUBLICATION_URI, NEW_CERTIFICATE, crlUri, createCrl(expired)),
+                "not yet valid CRL", Map.of(NEW_CERTIFICATE_PUBLICATION_URI, NEW_CERTIFICATE, crlUri, createCrl(notYetValid))
+        );
+
+        invalidObjects.forEach((description, publishedObjects) -> {
+            AllResourcesCertificateAuthority ca = mock(AllResourcesCertificateAuthority.class);
+            UpStreamCARequestEntity pendingRequest = createUpStreamCARequestEntity(ca);
+            given(ca.getUpStreamCARequestEntity()).willReturn(pendingRequest);
+            given(certificateAuthorityRepository.findAllResourcesCAByName(CA_NAME)).willReturn(ca);
+
+            UUID requestId = pendingRequest.getUpStreamCARequest().getTaRequests().get(0).getRequestId();
+            var response = getResponseWithSignedCertificates(1L, publishedObjects,
+                    new SigningResponse(requestId, "RIPE", NEW_CERTIFICATE_PUBLICATION_URI, NEW_CERTIFICATE));
+
+            assertThatThrownBy(() -> subject.process(response))
+                    .as(description)
+                    .isInstanceOf(OfflineResponseProcessorException.class)
+                    .hasMessageContaining("is invalid (validity period is");
+
+            // Nothing from the response is processed, and the request stays pending
+            verify(ca, never()).processCertificateIssuanceResponse(any(), any());
+            verify(ca, never()).setUpStreamCARequestEntity(any());
+            verifyNoInteractions(trustAnchorPublishedObjectRepository, entityManager);
+        });
+    }
+
+    private static X509ResourceCertificate createCertificate(ValidityPeriod validityPeriod) {
+        return createSelfSignedCaCertificateBuilder()
+                .withResources(new IpResourceSet(ALL_PRIVATE_USE_RESOURCES))
+                .withValidityPeriod(validityPeriod)
+                .build();
+    }
+
+    private static X509Crl createCrl(ValidityPeriod validityPeriod) {
+        return getCrlBuilder().withValidityPeriod(validityPeriod).build(TEST_KEY_PAIR.getPrivate());
     }
 
     private void setUpPendingRevocationRequest() {

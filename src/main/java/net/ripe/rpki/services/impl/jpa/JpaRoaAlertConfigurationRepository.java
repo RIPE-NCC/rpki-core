@@ -42,8 +42,9 @@ public class JpaRoaAlertConfigurationRepository extends JpaRepository<RoaAlertCo
     @SuppressWarnings("unchecked")
     @Override
     public List<RoaAlertConfiguration> findByEmail(String email) {
-        Query query = createQuery("SELECT rac FROM RoaAlertConfiguration rac WHERE email LIKE :email");
-        query.setParameter("email", "%" + email + "%");
+        // LOCATE is a literal substring search: unlike LIKE, characters such as '%' and '_' in the email are not wildcards.
+        Query query = createQuery("SELECT rac FROM RoaAlertConfiguration rac WHERE LOCATE(:email, rac.email) > 0");
+        query.setParameter("email", email);
         return query.getResultList();
     }
 

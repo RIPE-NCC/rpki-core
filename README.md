@@ -4,7 +4,7 @@ RPKI - Core
 License
 -------
 
-Copyright (c) 2008-2023 RIPE NCC
+Copyright (c) RIPE NCC
 All rights reserved.
 
 This software, including all its separate source codes, is licensed under the
@@ -76,7 +76,7 @@ Non-hosted CAs are accessed using the up-down protocol. Finally, there are a few
 
 ## Consistency, Transactions, Locking
 
-A certification authority needs to be _highly_ consistent. Do achieve this each certification authority is a _consistency
+A certification authority needs to be _highly_ consistent. To achieve this each certification authority is a _consistency
 boundary_ represented as an aggregate root (see Domain-Driven Design). To ensure high consistency we use _pessimistic
 locking_. A certification authority is _locked_ before we do any processing. This is mainly handled by
 the `LockCertificateAuthorityHandler` which is invoked before a command is processed. However, some processes by-pass
@@ -167,6 +167,23 @@ When running integration tests, you'll need also certdb_test database:
 Notes:
 
 - Use the system shell, not Postgres'. The syntax is different from one to another and the user might not be created as supposed.
+
+### Setting up publication server
+
+RPKI core send the object it generates to a [publication server](https://github.com/RIPE-NCC/rpki-publication-server) and running it 
+locally with a functional publication server would result in a lot of exceptions. Refer to the README of the publication server to 
+set it up. For publication to work one needs to set the values controlling SSL connection between the systems.
+```
+publication:
+    client:
+        keystore: ...
+        keystore.password: ...
+        truststore: ...
+        truststore.password: ...
+    server.url: https://localhost:7766/
+```
+Pointing keystore and truststore to the defaults in the publication server repository is enough.
+
 
 ### Integrations with RIPE services
 

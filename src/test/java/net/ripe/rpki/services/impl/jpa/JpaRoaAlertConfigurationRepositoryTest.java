@@ -52,4 +52,14 @@ public class JpaRoaAlertConfigurationRepositoryTest extends CertificationDomainT
         var c = subject.findByEmail(all.get(0).getSubscriptionOrNull().getEmails().get(0));
         assertEquals(c, all);
     }
+
+    @Test
+    public void shouldTreatLikeWildcardsInEmailLiterally() {
+        assertEquals(1, subject.findByEmail("weekly@alert").size());
+        assertEquals(0, subject.findByEmail("%").size());
+        assertEquals(0, subject.findByEmail("%%").size());
+        assertEquals(0, subject.findByEmail("%@ripe.net").size());
+        assertEquals(0, subject.findByEmail("_eekly@ripe.").size());
+        assertEquals(0, subject.findByEmail("' OR '1'='1").size());
+    }
 }

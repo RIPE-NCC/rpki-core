@@ -12,5 +12,5 @@ dependencies {
     implementation 'io.freefair.lombok:io.freefair.lombok.gradle.plugin:9.8.3'
     implementation 'com.gorylenko.gradle-git-properties:com.gorylenko.gradle-git-properties.gradle.plugin:4.0.1'
     implementation 'org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r'
-    implementation 'org.sonarqube:org.sonarqube.gradle.plugin:7.5.0.8588'
+    implementation 'org.sonarqube:org.sonarqube.gradle.plugin:7.6.0.18749'
 }

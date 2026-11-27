@@ -23,8 +23,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -56,6 +59,38 @@ public class GdprServiceTest {
     }
 
     @Test
+    public void shouldAcceptRequestWithoutEmails() throws Exception {
+        mockMvc.perform(Rest.post("/api/public/gdpr/investigate")
+                        .content("{\"id\":\"cef5372c-ac38-4bde-863d-2e7b5b44e8c0\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports.length()").value("0"))
+                .andExpect(jsonPath("$.anyMatch").value("false"));
+    }
+
+    @Test
+    public void shouldRejectTooManyEmails() throws Exception {
+        String emails = IntStream.rangeClosed(0, GdprService.GdprRequest.MAX_EMAILS)
+                .mapToObj(i -> "\"user" + i + "@example.com\"")
+                .collect(Collectors.joining(","));
+
+        mockMvc.perform(Rest.post("/api/public/gdpr/investigate")
+                        .content("{\"emails\":[" + emails + "]}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(commandAuditService, roaAlertConfigurationRepository);
+    }
+
+    @Test
+    public void shouldRejectBlankOrTooLongEmails() throws Exception {
+        String tooLong = "a".repeat(GdprService.GdprRequest.MAX_EMAIL_LENGTH + 1) + "@example.com";
+        for (String email : List.of("", "   ", tooLong)) {
+            mockMvc.perform(Rest.post("/api/public/gdpr/investigate")
+                            .content("{\"emails\":[\"bad@ripe.net\",\"" + email + "\"]}"))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(commandAuditService, roaAlertConfigurationRepository);
+    }
+
+    @Test
     public void shouldReturnSubscribedEmail() throws Exception {
         var caName1 = "CN=12345";
         var ca1 = mock(CertificateAuthority.class);
@@ -63,13 +98,13 @@ public class GdprServiceTest {
 
         var alert1 = new RoaAlertConfiguration(ca1, "bad@ripe.net",
                 Collections.singletonList(RouteValidityState.INVALID_ASN), RoaAlertFrequency.DAILY);
-        var alert2 = new RoaAlertConfiguration(ca1, "bad2@ripe.net",
+        var alert2 = new RoaAlertConfiguration(ca1, "bad2@ripe.net,bad@ripe.net",
                 Collections.singletonList(RouteValidityState.INVALID_ASN), RoaAlertFrequency.DAILY);
 
         when(roaAlertConfigurationRepository.findByEmail("bad@ripe.net")).thenReturn(List.of(alert1, alert2));
 
         mockMvc.perform(Rest.post("/api/public/gdpr/investigate")
-                        .content("{\"emails\":[\"bad@ripe.net\",\"bad2@ripe.net\",\"bad@ripe.net\"],\"id\":\"cef5372c-ac38-4bde-863d-2e7b5b44e8c0\"}"))
+                        .content("{\"emails\":[\"bad@ripe.net\",\"bad2@ripe.net\",\"bad@ripe.net\",\"bad3@ripe.net\"],\"id\":\"cef5372c-ac38-4bde-863d-2e7b5b44e8c0\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.reports.length()").value("2"))
                 .andExpect(jsonPath("$.reports.[0].name").value("Subscription"))

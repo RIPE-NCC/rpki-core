@@ -1,5 +1,5 @@
 default:
-  image: gradle:9.8-jdk21@sha256:85f8f572045bfb31874d66d7d8a2bd0c17d8cb9ad34b6a4d02f5d552b4b92c04
+  image: gradle:9.9-jdk21@sha256:39bf36650445bcef23fe6a4ceaf66f60569d1bad0b91e2049405faa6d841d2ee
   cache:
     key: "gradle-${CI_COMMIT_REF_SLUG}"
     fallback_keys:
@@ -50,7 +50,7 @@ build:
   # slow builds in augusts 2023
   timeout: 60m
   services:
-    - postgres:15.19@sha256:1aac5b49cefd627f02816141ca4ad012d6cc19460dfe02a9b5168a105be3fc53
+    - postgres:15.20@sha256:91b9edc40277faf94bc1e3d7ae621b185fa70f3099b94309c4731a8296114870
   variables:
       POSTGRES_DB: certdb_test
       POSTGRES_USER: certdb
@@ -192,7 +192,7 @@ nightly-rpki-commons-test:
   stage: build
   timeout: 60m
   services:
-    - postgres:15@sha256:1aac5b49cefd627f02816141ca4ad012d6cc19460dfe02a9b5168a105be3fc53
+    - postgres:15@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
   variables:
     POSTGRES_DB: certdb_test
     POSTGRES_USER: certdb

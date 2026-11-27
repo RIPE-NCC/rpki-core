@@ -129,15 +129,24 @@ public class CommandAuditServiceBean implements CommandAuditService {
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public Map<String, Long> findMentionsInSummary(String item) {
-        Query query = entityManager.createQuery(
-                "SELECT ca FROM CommandAudit ca " +
-                        "WHERE commandSummary LIKE :itemSpaces " +
-                        "OR commandSummary LIKE :itemParens");
-        query.setParameter("itemSpaces", "% " + item + " %");
-        query.setParameter("itemParens", "%'" + item + "'%");
-        List<CommandAudit> commands = query.getResultList();
-        return commands.stream().collect(Collectors.toMap(CommandAudit::getCommandType, c -> 1L, Long::sum));
+        // LIKE is added to quickly throw away irrelevant rows, it makes the query 2.5-3 times faster
+        // ' ' || lowerCaseItem || ' ' is for the subscribe/unsubscribe commands
+        // ' ' || lowerCaseItem || ',' is for the ROA alert change commands
+        // '''' || lowerCaseItem || '''' is for the CA deletion command
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                SELECT commandtype, count(*)
+                  FROM (SELECT commandtype, lower(commandsummary) AS lowerCaseSummary FROM commandaudit) ca,
+                       lower(:item) AS lowerCaseItem
+                 WHERE lowerCaseSummary LIKE '%' || lowerCaseItem || '%' ESCAPE ''
+                   AND (position(' ' || lowerCaseItem || ' ' IN lowerCaseSummary) > 0
+                     OR position(' ' || lowerCaseItem || ',' IN lowerCaseSummary) > 0
+                     OR position('''' || lowerCaseItem || '''' IN lowerCaseSummary) > 0)
+                 GROUP BY commandtype
+                """)
+            .setParameter("item", item)
+            .getResultList();
+        return rows.stream().collect(Collectors.toMap(row -> (String) row[0], row -> (Long) row[1]));
     }
 }
